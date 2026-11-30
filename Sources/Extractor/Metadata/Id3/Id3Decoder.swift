@@ -24,6 +24,8 @@ public struct Id3Decoder: MetadataDecoder {
     public static let headerLength = 10
     /// `ID3`, the first three bytes of a tag.
     public static let tagIdentifier: [UInt8] = [0x49, 0x44, 0x33]
+    /// The versions of ID3v2 that are read: 2.2, 2.3 and 2.4.
+    public static let supportedMajorVersions = 2 ... 4
 
     /// A predicate that leaves out every frame.
     public static let noFramesPredicate: FramePredicate = { _, _ in false }

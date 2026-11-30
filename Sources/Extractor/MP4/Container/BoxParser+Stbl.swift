@@ -23,7 +23,7 @@ extension BoxParser {
         omitTrackSampleTable: Bool
     ) throws -> TrackSampleTable {
         var sampleSizeBox: SampleSizeBox = if let stszAtom = stblBox.getLeafBoxOfType(type: .stsz) {
-            try StszSampleSizeBox(stszAtom: stszAtom)
+            try StszSampleSizeBox(stszAtom: stszAtom, pcmFrameSize: Self.pcmFrameSize(of: track.format))
         } else if let stz2Atom = stblBox.getLeafBoxOfType(type: .stz2) {
             try Stz2SampleSizeBox(stszAtom: stz2Atom)
         } else {
@@ -95,7 +95,7 @@ extension BoxParser {
         }
 
         var nextSynchronizationSampleIndex: Int?
-        var remainingSynchronizationSamples: UInt32 = 1
+        var remainingSynchronizationSamples: UInt32 = 0
 
         if var stssBox = stss {
             stssBox.moveReaderIndex(to: MP4Box.fullHeaderSize)
@@ -153,15 +153,12 @@ extension BoxParser {
             totalDuration = trackTime(r.duration)
 
             if !omitTrackSampleTable {
-                let uniformDelta = trackTime(timestampDeltaInTimeUnits)
-                // No ctts for rechunked fixed-size audio ⇒ DTS == PTS, uniform delta.
+                // Rechunked audio has no ctts: decode and presentation times are equal. A sample lasts until the next
+                // one starts, and the last one until the end of the track.
                 ptsValues = r.timestamps.map { trackTime($0) }
                 dtsValues = ptsValues
-                sampleDurations = Array(repeating: uniformDelta, count: sampleCount)
-                // Last sample: remaining duration.
-                if sampleCount > 0 {
-                    sampleDurations[sampleCount - 1] = totalDuration - dtsValues[sampleCount - 1]
-                }
+                let endTimes = r.timestamps.dropFirst() + [r.duration]
+                sampleDurations = zip(r.timestamps, endTimes).map { trackTime($1 - $0) }
             } else {
                 ptsValues = []
                 dtsValues = []
@@ -422,7 +419,8 @@ extension BoxParser {
                 editStartTime: mapping.source.start,
                 editEndTime: mapping.source.end
             ) {
-                let paddingDuration = totalDuration - mapping.source.end
+                // The edit may end a little after the samples, from rounding it to the track's timescale.
+                let paddingDuration = max(.zero, totalDuration - mapping.source.end)
                 let sampleRateTimescale = CMTimeScale(track.format.audio?.sampleRate ?? 0)
 
                 let encoderDelay = (mapping.source.start - ptsValues[0])
@@ -731,11 +729,16 @@ extension BoxParser {
         let lastIndex = pts.count - 1
         let latestDelayIndex = max(0, min(.maxGaplessTrimSizeSamples, lastIndex))
         let earliestPaddingIndex = max(0, min(pts.count - .maxGaplessTrimSizeSamples, lastIndex))
+        // Scaling the edit from the movie's timescale to the track's can round its end past the samples.
+        let durationTolerance = CMTime(
+            value: .editListDurationToleranceTimescaleUnits,
+            timescale: duration.timescale
+        )
 
-        return pts[0] <= editEndTime
+        return pts[0] <= editStartTime
             && editStartTime < pts[latestDelayIndex]
             && pts[earliestPaddingIndex] < editEndTime
-            && editEndTime <= duration
+            && editEndTime <= duration + durationTolerance
     }
 }
 
@@ -748,16 +751,38 @@ private extension BoxParser {
         mutating func readNextSampleSize() throws -> Int
     }
 
+    /// The size of a frame of raw PCM in the format, or `nil` for other formats.
+    static func pcmFrameSize(of format: AnyFormat) -> Int? {
+        guard let audio = format.audio, let codec = audio.codec, codec.mimeType == .audioRAW,
+              let bitDepth = codec.pcm.bitDepth, let channelCount = audio.channelCount else {
+            return nil
+        }
+
+        let frameSize = bitDepth / 8 * channelCount
+        return frameSize > 0 ? frameSize : nil
+    }
+
     struct StszSampleSizeBox: SampleSizeBox {
         let fixedSampleSize: Int?
         let sampleCount: Int
         private var data: BlockBufferReader
 
-        init(stszAtom: LeafBox) throws {
+        /// - Parameter pcmFrameSize: The size of a frame of the track, when its samples are raw PCM.
+        init(stszAtom: LeafBox, pcmFrameSize: Int?) throws {
             data = stszAtom.data
             data.moveReaderIndex(to: MP4Box.fullHeaderSize)
-            let sampleSize = try data.readInt(as: UInt32.self)
-            fixedSampleSize = sampleSize == 0 ? nil : Int(sampleSize)
+            let sampleSize = try Int(data.readInt(as: UInt32.self))
+            if sampleSize != 0, let pcmFrameSize, sampleSize % pcmFrameSize != 0 {
+                // A size that isn't a whole number of frames is wrong, such as the 1 many QuickTime files have: the
+                // frame size of the sample description is used.
+                SELogger.warning(
+                    .mp4,
+                    "Audio sample size mismatch: \(pcmFrameSize) bytes per frame in stsd, \(sampleSize) in stsz"
+                )
+                fixedSampleSize = pcmFrameSize
+            } else {
+                fixedSampleSize = sampleSize == 0 ? nil : sampleSize
+            }
             sampleCount = try Int(data.readInt(as: UInt32.self))
         }
 
@@ -860,4 +885,9 @@ private extension BoxParser {
 
 private extension Int {
     static let maxGaplessTrimSizeSamples = 4
+}
+
+private extension CMTimeValue {
+    /// How far an edit may end after the samples, in units of the track's timescale.
+    static let editListDurationToleranceTimescaleUnits: CMTimeValue = 2
 }

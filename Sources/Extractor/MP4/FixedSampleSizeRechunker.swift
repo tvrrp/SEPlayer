@@ -32,7 +32,9 @@ enum FixedSampleSizeRechunker {
         chunkSampleCounts: [Int],
         timestampDeltaInTimeUnits: Int64
     ) -> Results {
-        let maxSampleCount = maxSampleSize / fixedSampleSize
+        // At least one sample per buffer, also when a sample is larger than the maximum: with none, a chunk would
+        // never end.
+        let maxSampleCount = max(1, maxSampleSize / fixedSampleSize)
 
         var offsets = [Int]()
         var sizes = [Int]()

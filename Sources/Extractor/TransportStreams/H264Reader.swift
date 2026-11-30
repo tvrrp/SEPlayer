@@ -548,9 +548,11 @@ private final class SampleReader {
     ) throws -> Bool {
         if nalUnitType == NalUnitUtil.H264NalUnitType.aud
             || (detectAccessUnits && sliceHeader.isFirstVclNalUnitOfPicture(previousSliceHeader)) {
-            // If the NAL unit ending is the start of a new sample, output the previous one.
-            if hasOutputFormat, readingSample {
-                try completeSample()
+            // The unit that ended starts the next sample. The units before it are the sample that ends, or, before the
+            // first sample or the format, units that can't be decoded.
+            let data = try accumulator.commitExcludingLastUnit()
+            if hasOutputFormat, readingSample, let data {
+                try outputSample(data)
             }
             samplePosition = nalUnitStartPosition
             sampleTime = nalUnitTime
@@ -574,16 +576,14 @@ private final class SampleReader {
         }
     }
 
-    /// Takes ownership of the sample that just ended and outputs the previously held back one, whose
-    /// duration is now known.
-    private func completeSample() throws {
-        guard let blockBuffer = try accumulator.commit() else { return }
+    /// Holds back the sample that ended and outputs the one before it, whose duration is now known.
+    private func outputSample(_ data: CMBlockBuffer) throws {
         guard sampleTime.isNumeric, nalUnitStartPosition != samplePosition else {
             return
         }
 
         try delayedOutput.output(
-            data: blockBuffer,
+            data: data,
             time: sampleTime,
             decodeTime: sampleDecodeTime,
             flags: sampleIsKeyframe ? .keyframe : []

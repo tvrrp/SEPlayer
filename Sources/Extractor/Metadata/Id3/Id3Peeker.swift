@@ -33,6 +33,13 @@ public enum Id3Peeker {
         var metadata: Metadata?
         while let (header, skippedBytes) = try await peekId3Header(input: input, maxTagPeekBytes: maxTagPeekBytes, isolation) {
             let framesLength = Id3Decoder.framesSize(header: header) ?? 0
+            // A tag that would end past the input is broken, or isn't a tag at all: the search stops here.
+            if let inputLength = input.getLength(isolation),
+               input.getPeekPosition(isolation) + framesLength > inputLength {
+                let tagLength = Id3Decoder.headerLength + framesLength
+                SELogger.warning(.metadata, "Skipping ID3 tag of \(tagLength) bytes: the input has \(inputLength)")
+                break
+            }
             if metadata == nil, let frames = try await input.peekReader(length: framesLength, isolation) {
                 try header.extend(with: frames, permitEmptyReference: true)
                 metadata = Id3Decoder(framePredicate: framePredicate).decode(header)
@@ -80,11 +87,19 @@ public enum Id3Peeker {
         var skippedBytes = 0
         while let header = try await input.peekReader(length: Id3Decoder.headerLength, isolation) {
             if header.readableBytesView.starts(with: Id3Decoder.tagIdentifier) {
-                return (header, skippedBytes)
+                // A tag of another version can't be read: the search goes on past it.
+                let majorVersion = try Int(header.getInt(at: 3, as: UInt8.self))
+                if Id3Decoder.supportedMajorVersions.contains(majorVersion) {
+                    return (header, skippedBytes)
+                }
+            } else {
+                // A tag isn't looked for past a frame of MPEG audio.
+                let frameHeader = try Int(header.getInt(at: 0, as: UInt32.self))
+                if MpegAudioUtil.frameSize(headerData: frameHeader) != nil {
+                    return nil
+                }
             }
-            // A tag isn't looked for past a frame of MPEG audio.
-            let frameHeader = try Int(header.getInt(at: 0, as: UInt32.self))
-            if MpegAudioUtil.frameSize(headerData: frameHeader) != nil || skippedBytes >= maxTagPeekBytes {
+            if skippedBytes >= maxTagPeekBytes {
                 return nil
             }
             skippedBytes += 1

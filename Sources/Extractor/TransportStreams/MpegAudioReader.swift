@@ -39,7 +39,7 @@ final class MpegAudioReader: ElementaryStreamReader {
     private var lastByteWasFF = false
     private var frameDuration = CMTime.zero
     private var frameSize = 0
-    private var time = CMTime.invalid
+    private var frameTimes = FrameTimeTracker()
 
     init(language: String? = nil, roleFlags: RoleFlags = [], containerMimeType: MimeTypes) throws {
         self.language = language
@@ -52,7 +52,7 @@ final class MpegAudioReader: ElementaryStreamReader {
         state = .findingHeader
         frameBytesRead = 0
         lastByteWasFF = false
-        time = .invalid
+        frameTimes.reset()
     }
 
     func createTracks(output: any ExtractorOutput, idGenerator: TsPayload.TrackIdGenerator) throws {
@@ -62,7 +62,7 @@ final class MpegAudioReader: ElementaryStreamReader {
     }
 
     func packetStarted(pesTime: CMTime, decodeTime: CMTime, flags: TsPayload.PacketIndicators) {
-        time = pesTime
+        frameTimes.packetStarted(time: pesTime, isBetweenFrames: state == .findingHeader && !lastByteWasFF)
     }
 
     func consume(data: inout BlockBufferReader) throws {
@@ -84,6 +84,9 @@ final class MpegAudioReader: ElementaryStreamReader {
         while source.readableBytes > 0 {
             let byte = try source.readInt(as: UInt8.self)
             let found = lastByteWasFF && byte & 0xE0 == 0xE0
+            if lastByteWasFF, !found {
+                frameTimes.applyPendingTime()
+            }
             lastByteWasFF = byte == 0xFF
             if found {
                 lastByteWasFF = false
@@ -106,6 +109,7 @@ final class MpegAudioReader: ElementaryStreamReader {
             // Not a header: look for the next one.
             frameBytesRead = 0
             state = .findingHeader
+            frameTimes.applyPendingTime()
             return
         }
 
@@ -134,19 +138,19 @@ final class MpegAudioReader: ElementaryStreamReader {
         guard frameBytesRead >= frameSize else { return }
 
         // packetStarted must be called before a frame is read.
-        try checkArgument(time.isNumeric)
+        try checkArgument(frameTimes.time.isNumeric)
         try output.sampleMetadata(
             SampleProperties(
                 timingInfo: CMSampleTimingInfo(
                     duration: frameDuration,
-                    presentationTimeStamp: time,
+                    presentationTimeStamp: frameTimes.time,
                     decodeTimeStamp: .invalid
                 ),
                 dataRange: 0 ..< frameSize,
                 flags: .keyframe
             )
         )
-        time = time + frameDuration
+        frameTimes.frameEnded(duration: frameDuration)
         frameBytesRead = 0
         state = .findingHeader
     }

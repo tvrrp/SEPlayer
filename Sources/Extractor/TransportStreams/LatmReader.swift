@@ -38,7 +38,7 @@ final class LatmReader: ElementaryStreamReader {
     private var muxElement: BlockBufferReader
     private var sampleSize = 0
     private var secondHeaderByte = 0
-    private var time = CMTime.invalid
+    private var frameTimes = FrameTimeTracker()
     private var streamMuxRead = false
     private var audioMuxVersionA = 0
     private var numSubframes = 0
@@ -56,7 +56,7 @@ final class LatmReader: ElementaryStreamReader {
 
     func seek() {
         state = .findingSync1
-        time = .invalid
+        frameTimes.reset()
         streamMuxRead = false
     }
 
@@ -67,7 +67,7 @@ final class LatmReader: ElementaryStreamReader {
     }
 
     func packetStarted(pesTime: CMTime, decodeTime: CMTime, flags: TsPayload.PacketIndicators) {
-        time = pesTime
+        frameTimes.packetStarted(time: pesTime, isBetweenFrames: state == .findingSync1)
     }
 
     func consume(data: inout BlockBufferReader) throws {
@@ -83,8 +83,11 @@ final class LatmReader: ElementaryStreamReader {
                 if secondByte & Self.syncByteSecond == Self.syncByteSecond {
                     secondHeaderByte = secondByte
                     state = .readingHeader
-                } else if secondByte != Self.syncByteFirst {
-                    state = .findingSync1
+                } else {
+                    frameTimes.applyPendingTime()
+                    if secondByte != Self.syncByteFirst {
+                        state = .findingSync1
+                    }
                 }
             case .readingHeader:
                 // audioMuxLengthBytes: the 13 bits after the 11-bit sync word.
@@ -95,6 +98,9 @@ final class LatmReader: ElementaryStreamReader {
                 if try muxElement.fill(from: &data, upTo: sampleSize) {
                     var bits = BlockBufferBitReader(reader: muxElement)
                     try parseAudioMuxElement(&bits, output: output)
+                    // After an element without audio, the next one still gets the time of a packet that started
+                    // in this one.
+                    frameTimes.applyPendingTime()
                     state = .findingSync1
                 }
             }
@@ -226,19 +232,19 @@ final class LatmReader: ElementaryStreamReader {
             try output.sampleData(data: payload.withUnsafeBytes(sampleMemory.copy(bytes:)))
         }
         // packetStarted must be called before a frame is read.
-        try checkArgument(time.isNumeric)
+        try checkArgument(frameTimes.time.isNumeric)
         try output.sampleMetadata(
             SampleProperties(
                 timingInfo: CMSampleTimingInfo(
                     duration: sampleDuration,
-                    presentationTimeStamp: time,
+                    presentationTimeStamp: frameTimes.time,
                     decodeTimeStamp: .invalid
                 ),
                 dataRange: 0 ..< muxLengthBytes,
                 flags: .keyframe
             )
         )
-        time = time + sampleDuration
+        frameTimes.frameEnded(duration: sampleDuration)
     }
 
     private func latmGetValue(_ data: inout BlockBufferBitReader) throws -> Int {

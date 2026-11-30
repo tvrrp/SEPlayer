@@ -112,8 +112,13 @@ public struct BoxParser {
             .getLeafBoxOfType(type: .mdhd)
             .checkNotNil(BoxParserErrors.missingBox(type: .mdhd)).data)
 
+        // A track without a sample description can't be played, but the others still can.
         guard let stsd = stbl.getLeafBoxOfType(type: .stsd) else {
-            throw BoxParserErrors.badBoxContent(type: .stbl, reason: "Sample table (stbl) missing sample description (stsd)")
+            SELogger.warning(
+                .mp4,
+                "Ignoring track \(tkhdData.trackId): its sample table (stbl) has no sample description (stsd)"
+            )
+            return nil
         }
 
         let stsdData = try parseStsd(
@@ -152,7 +157,7 @@ public struct BoxParser {
     private func parseStsd(
         stsd: BlockBufferReader,
         tkhdData: TkhdData,
-        language: String,
+        language: String?,
         isQuickTime: Bool
     ) throws -> StsdData2 {
         var stsd = stsd
@@ -312,7 +317,7 @@ public struct BoxParser {
         position: Int,
         size: Int,
         trackId: Int,
-        language: String,
+        language: String?,
         isQuickTime: Bool,
         out: inout StsdData2
     ) throws {
@@ -513,7 +518,8 @@ extension BoxParser {
     struct MdhdData {
         let timescale: CMTimeScale
         let mediaDuration: CMTime
-        let language: String
+        /// The ISO 639-2/T code, or `nil` when the box holds none, as in files with a Macintosh language code.
+        let language: String?
 
         init(mdhd: BlockBufferReader) throws {
             var mdhd = mdhd
@@ -552,14 +558,12 @@ extension BoxParser {
                 }
             }
 
+            // Three lowercase letters of five bits each, stored less 0x60. Anything else, such as the 0 of many
+            // QuickTime files, isn't a language.
             let languageCode = try mdhd.readInt(as: UInt16.self)
-            if let c1 = UnicodeScalar(((languageCode >> 10) & 0x1F) + 0x60),
-               let c2 = UnicodeScalar(((languageCode >> 5) & 0x1F) + 0x60),
-               let c3 = UnicodeScalar((languageCode & 0x1F) + 0x60) {
-                language = String([Character(c1), Character(c2), Character(c3)])
-            } else {
-                language = "und"
-            }
+            let letters = [languageCode >> 10, languageCode >> 5, languageCode].map { ($0 & 0x1F) + 0x60 }
+            let scalars = letters.compactMap(UnicodeScalar.init).filter { ("a" ... "z").contains($0) }
+            language = scalars.count == 3 ? String(String.UnicodeScalarView(scalars)) : nil
         }
     }
 

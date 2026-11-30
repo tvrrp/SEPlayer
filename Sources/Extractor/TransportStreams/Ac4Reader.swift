@@ -41,7 +41,7 @@ final class Ac4Reader: ElementaryStreamReader {
     /// The channels and the rate of the frames the format was made for.
     private var formatFrame: (channelCount: Int, sampleRate: Int)?
     private var sampleSize = 0
-    private var time = CMTime.invalid
+    private var frameTimes = FrameTimeTracker()
 
     init(language: String? = nil, roleFlags: RoleFlags = [], containerMimeType: MimeTypes) throws {
         self.language = language
@@ -55,7 +55,7 @@ final class Ac4Reader: ElementaryStreamReader {
         bytesRead = 0
         lastByteWasAC = false
         hasCrc = false
-        time = .invalid
+        frameTimes.reset()
     }
 
     func createTracks(output: any ExtractorOutput, idGenerator: TsPayload.TrackIdGenerator) throws {
@@ -65,7 +65,7 @@ final class Ac4Reader: ElementaryStreamReader {
     }
 
     func packetStarted(pesTime: CMTime, decodeTime: CMTime, flags: TsPayload.PacketIndicators) {
-        time = pesTime
+        frameTimes.packetStarted(time: pesTime, isBetweenFrames: state == .findingSync && !lastByteWasAC)
     }
 
     func consume(data: inout BlockBufferReader) throws {
@@ -91,19 +91,19 @@ final class Ac4Reader: ElementaryStreamReader {
                 bytesRead += bytesToRead
                 if bytesRead >= sampleSize {
                     // packetStarted must be called before a frame is read.
-                    try checkArgument(time.isNumeric)
+                    try checkArgument(frameTimes.time.isNumeric)
                     try output.sampleMetadata(
                         SampleProperties(
                             timingInfo: CMSampleTimingInfo(
                                 duration: sampleDuration,
-                                presentationTimeStamp: time,
+                                presentationTimeStamp: frameTimes.time,
                                 decodeTimeStamp: .invalid
                             ),
                             dataRange: 0 ..< sampleSize,
                             flags: .keyframe
                         )
                     )
-                    time = time + sampleDuration
+                    frameTimes.frameEnded(duration: sampleDuration)
                     state = .findingSync
                 }
             }
@@ -125,6 +125,7 @@ final class Ac4Reader: ElementaryStreamReader {
                 hasCrc = byte == 0x41
                 return true
             }
+            frameTimes.applyPendingTime()
         }
         return false
     }

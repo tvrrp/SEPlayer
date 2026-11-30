@@ -15,6 +15,8 @@ import SEPlayerCommon
 
 struct ParsableNalUnitBitArray<Buffer: RandomAccessCollection<UInt8>> where Buffer.Index == Int {
     private let data: Buffer
+    /// Where the unit starts: bytes before it aren't part of an emulation prevention sequence.
+    private let startOffset: Int
 
     private var byteLimit: Int
     private var byteOffset: Int
@@ -26,6 +28,7 @@ struct ParsableNalUnitBitArray<Buffer: RandomAccessCollection<UInt8>> where Buff
             throw Error.invalidOffset
         }
         self.data = data
+        startOffset = offset
         self.byteOffset = offset
         self.byteLimit = end
         bitOffset = .zero
@@ -78,8 +81,9 @@ struct ParsableNalUnitBitArray<Buffer: RandomAccessCollection<UInt8>> where Buff
             tmpByte += 1
             tmpBit -= 8
         }
+        // Each emulation prevention byte up to the last one read moves the end on, the byte at the limit included.
         var i = byteOffset + 1
-        while i <= tmpByte, tmpByte < byteLimit {
+        while i <= tmpByte, tmpByte <= byteLimit {
             if shouldSkipByte(i) {
                 tmpByte += 1
                 i += 2
@@ -150,7 +154,7 @@ struct ParsableNalUnitBitArray<Buffer: RandomAccessCollection<UInt8>> where Buff
     }
 
     private func shouldSkipByte(_ index: Int) -> Bool {
-        index >= 2 &&
+        index - 2 >= startOffset &&
             index < byteLimit &&
             data[index] == 0x03 &&
             data[index - 1] == 0x00 &&

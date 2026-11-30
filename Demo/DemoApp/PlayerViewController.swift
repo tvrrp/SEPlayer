@@ -196,17 +196,11 @@ class PlayerViewController: UIViewController {
             forwardsButton.isHidden = true
         }
         player.delegate.addDelegate(self)
-        player.audioSessionPolicy = .init(
-            audibility: .exclusive,
-            whenPaused: .shareWithOthers,
-            whenMuted: .shareWithOthers,
-            mode: .moviePlayback,
-            routeSharingPolicy: .default,
-            pausesWhenRouteIsLost: true
-        )
+        player.audioSessionPolicy = .movie
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .setPreferredTextLanguages(Locale.preferredLanguages)
+            .setPreferredAudioLanguages(Locale.preferredLanguages)
             .build()
         player.prepare()
         player.playWhenReady = true

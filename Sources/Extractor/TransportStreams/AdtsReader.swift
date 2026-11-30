@@ -66,7 +66,7 @@ final class AdtsReader: ElementaryStreamReader {
     private var sampleSize = 0
 
     /// Used when reading the samples.
-    private var time: CMTime = .invalid
+    private var frameTimes = FrameTimeTracker()
 
     private var currentOutput: TrackOutput?
     private var currentSampleDuration: CMTime = .zero
@@ -98,7 +98,7 @@ final class AdtsReader: ElementaryStreamReader {
     }
 
     func seek() {
-        time = .invalid
+        frameTimes.reset()
         resetSync()
     }
 
@@ -126,7 +126,7 @@ final class AdtsReader: ElementaryStreamReader {
     }
 
     func packetStarted(pesTime: CMTime, decodeTime: CMTime, flags: TsPayload.PacketIndicators) {
-        time = pesTime
+        frameTimes.packetStarted(time: pesTime, isBetweenFrames: state == .findingSample && matchState == .start)
     }
 
     func consume(data: inout BlockBufferReader) throws {
@@ -267,6 +267,7 @@ final class AdtsReader: ElementaryStreamReader {
                     // check this byte again
                     matchState = .start
                     position -= 1
+                    frameTimes.applyPendingTime()
                 }
             }
         }
@@ -286,6 +287,7 @@ final class AdtsReader: ElementaryStreamReader {
            currentFrameSampleRateIndex != firstFrameSampleRateIndex {
             // Invalid header.
             resetSync()
+            frameTimes.applyPendingTime()
             return
         }
 
@@ -497,13 +499,13 @@ final class AdtsReader: ElementaryStreamReader {
 
         guard bytesRead == sampleSize else { return }
         // packetStarted method must be called before reading samples.
-        try checkArgument(time.isNumeric)
+        try checkArgument(frameTimes.time.isNumeric)
         if let currentOutput {
             try currentOutput.sampleMetadata(
                 SampleProperties(
                     timingInfo: CMSampleTimingInfo(
                         duration: currentSampleDuration,
-                        presentationTimeStamp: time,
+                        presentationTimeStamp: frameTimes.time,
                         decodeTimeStamp: .invalid
                     ),
                     dataRange: 0 ..< sampleSize,
@@ -511,7 +513,7 @@ final class AdtsReader: ElementaryStreamReader {
                 )
             )
         }
-        time = time + currentSampleDuration
+        frameTimes.frameEnded(duration: currentSampleDuration)
         setFindingSampleState()
     }
 

@@ -47,7 +47,9 @@ public enum WebvttParserUtil {
         }
         value *= 1000
         if parts.count == 2 {
-            guard let milliseconds = Int64(parts[1]) else {
+            // The fraction has exactly three digits: `.5` would read as 5 milliseconds.
+            let fraction = parts[1].trimmingCharacters(in: .whitespaces)
+            guard fraction.count == 3, let milliseconds = Int64(fraction) else {
                 throw invalidNumber(timestamp)
             }
             value += milliseconds
